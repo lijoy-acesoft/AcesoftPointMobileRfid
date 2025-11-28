@@ -1,97 +1,136 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# RFID Reader Integration Guide
 
-# Getting Started
+This project embeds the RF88 SDK inside a React Native app and exposes a set of native modules (`UHFBridge`, `RFIDNavigation`, `RFIDConnection`, `HardwareButton`). Use this guide to provision your environment, build the mobile app, deploy the native artifacts, and verify single vs. continuous scanning.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+---
 
-## Step 1: Start Metro
+## 1. Prerequisites
 
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
+- **Hardware**: RF88 handheld reader, USB/charging cable, Android 9+ device (or RF88 with cradle).
+- **Host OS**: Windows 10+ (current dev machine is `win32 10.0.26120`).
+- **Android Studio**: 2024.1.1 *Koala* or newer (matching `ReferenceDoc/RfidSample/README.md`).
+- **JDK**: 17 (ensure Android Studio uses the same JDK when opening the sample or main app).
+- **Android SDK**: Platform 34 + latest build-tools.
+- **Node.js / Yarn**: currently using npm via `package-lock.json`; ensure Node 18+ for React Native 0.74.
+- **USB debugging** enabled on the target Android device; `adb` available on PATH.
 
-To start the Metro dev server, run the following command from the root of your React Native project:
+---
 
-```sh
-# Using npm
-npm start
+## 2. Repository Layout
 
-# OR using Yarn
-yarn start
+| Path | Purpose |
+| ---- | ------- |
+| `App.tsx`, `src/` | React Native UI (screen `src/screens/RfidScan.jsx` drives RFID) |
+| `android/app/libs/` | Vendor SDK artifacts (`device.sdk.jar`, `device.sdk.rfid.aar`, etc.) |
+| `android/app/src/main/java/com/rfidm/` | Custom native modules (bridge logic, hardware trigger handler) |
+| `ReferenceDoc/RfidSample/` | Official vendor sample app + SDK JavaDoc (reference for API usage) |
+| `ReferenceAPKBuild/app-release.apk` | Latest vendor APK (sanity reference) |
+
+---
+
+## 3. Installing Dependencies
+
+1. **JavaScript packages**
+   ```bash
+   npm install
+   ```
+
+2. **Android native**
+   - Open `android/` in Android Studio 2024.1.1+.
+   - Let Gradle sync; ensure the IDE uses JDK 17.
+   - Confirm `local.properties` points to your Android SDK.
+
+3. **iOS (optional)**: Run `cd ios && pod install` if you intend to build for iOS (RF88 SDK is Android-only today).
+
+---
+
+## 4. Building & Running
+
+### Metro + React Native CLI
+```bash
+# Terminal 1
+npx react-native start
+
+# Terminal 2
+npx react-native run-android
 ```
 
-## Step 2: Build and run your app
+### Android Studio
+1. Select the `android` module.
+2. Choose a connected RF88/Android device.
+3. Use *Run > Run 'app'* (debug) or *Build* for release bundles/APKs.
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+---
 
-### Android
+## 5. Native Module Responsibilities
 
-```sh
-# Using npm
-npm run android
+| Module | Description |
+| ------ | ----------- |
+| `UHFBridgeModule` | Wraps `device.sdk.rfid.RFIDController`. Handles init, connect/disconnect, power control, inventory, and pushes `uhf_onTag` / `uhf_onState` events. Continuous mode is managed via `setEnableContinuousMode`. |
+| `RFIDNavigationModule` | Launches vendor sample activities (Bluetooth pairing UI, configuration, etc.). |
+| `RFIDConnectionModule` | Pipes native connection state into JS via `onConnectionStateChanged` DeviceEventEmitter. |
+| `HardwareButtonModule` | Captures hardware trigger keys (`hardware_trigger` events). |
 
-# OR using Yarn
-yarn android
-```
+### Continuous vs Single Scan
+In `UhfBridgeModule`:
+- `inventorySingle()` disables continuous mode and starts `inventory()`.
+- `startInventoryLoop()` enables continuous mode and starts `inventory()`; `stopInventory()` disables it before issuing `controller.stop()`.
+- `RfidScan.jsx` listens for both UI presses and hardware triggers, calling `UHFBridge.startInventoryLoop()` / `stopInventory()` appropriately.
 
-### iOS
+---
 
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
+## 6. App Workflow
 
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
+1. **Connect**
+   - Tap **Connect** to launch `RFIDNavigation.openBluetoothConnection()` (or `UHFBridge.connect()` if available).
+   - Wait for `Connected` status (state propagated from `RFIDConnectionModule`).
 
-```sh
-bundle install
-```
+2. **Choose Mode**
+   - **Single**: Tapping or pressing the trigger performs one inventory cycle (auto-stops after first EPC). UI status updates to "Single scan complete".
+   - **Continuous**: Starts hardware looping until the user taps **Stop Continuous Scan** or releases the trigger. Native bridge keeps continuous mode enabled only while scanning.
 
-Then, and every time you update your native dependencies, run:
+3. **Power Control**
+   - Slider in `RfidScan.jsx` calls `UHFBridge.setPower()` (5–30 dBm). The native module forwards to `RFIDController.setPower`.
 
-```sh
-bundle exec pod install
-```
+4. **Tag Processing**
+   - `uhf_onTag` events update a Map to increment counts and show RSSI/frequency if present (SDK can include these when packet options are set).
 
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
+5. **Disconnect**
+   - **Disconnect** button calls `UHFBridge.disconnect()` and `stopInventory()` to free the radio.
 
-```sh
-# Using npm
-npm run ios
+---
 
-# OR using Yarn
-yarn ios
-```
+## 7. Hardware Trigger Notes
 
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
+- Android `MainActivity` forwards `onKeyDown/onKeyUp` to `HardwareButtonModule`.
+- React Native listens to `hardware_trigger` events and mirrors the UI button logic (press = start, release = stop in continuous mode).
 
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
+---
 
-## Step 3: Modify your app
+## 8. Reference Materials
 
-Now that you have successfully run the app, let's make changes!
+- **Vendor sample**: `ReferenceDoc/RfidSample`  
+  Build it in Android Studio to compare behavior with our app.
+- **JavaDoc**: `ReferenceDoc/RfidSample/javadoc/device/sdk/rfid/RFIDController.html` for the full SDK API (continuous mode, packet options, mandatory commands).
+- **Vendor APK**: `ReferenceAPKBuild/app-release.apk` for on-device validation.
 
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
+---
 
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
+## 9. Troubleshooting
 
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
+| Symptom | Fix |
+| ------- | ---- |
+| `State: DISCONNECTED` | Ensure reader is powered, paired via Bluetooth, and `RFIDNavigation.openBluetoothConnection()` completes. |
+| Continuous scan never stops | Verify trigger release is received (`hardware_trigger` event). If not, make sure `HardwareButton.enable()` ran and the device key codes exist in `SUPPORTED_KEYS`. |
+| No tags seen | Ensure antenna power > 10 dBm, tags are in field, and `UHFBridge.init()` succeeded (check logcat for "UHF Bridge initialized"). |
+| SDK errors | Reinstall vendor `.aar`/`.jar` files under `android/app/libs/` from the reference package. |
 
-## Congratulations! :tada:
+---
 
-You've successfully run and modified your React Native App. :partying_face:
+## 10. Next Steps
 
-### Now what?
+- Document any custom packet-option configuration (`setPacketOption`) once requirements are finalized.
+- Add automated instrumentation tests for connection events if CI devices are available.
 
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
+For additional support, refer to the vendor guidance in `ReferenceDoc/RfidSample/README.md` or contact the RF88 integration representative with device logs and environment details.
 
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
